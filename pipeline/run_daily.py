@@ -5,14 +5,20 @@ Each task runs with the retries and the timeout of docs/orchestration_plan.md
 """
 
 import argparse
-import fcntl
 import re
+import sys
 import threading
 import time
 from datetime import date
 
 import requests
 
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
+from pipeline.alerts import send_alert
 from pipeline.ingestion import download_files, validate_raw
 from pipeline.integration import aggregate_all, transform_clean, validate_curated
 from pipeline.monitoring import (
@@ -137,6 +143,22 @@ def discover_snapshot() -> str:
     return latest.isoformat()
 
 
+def try_lock(file) -> bool:
+    """Take an exclusive lock on an open file without waiting.
+
+    The operating system releases it when the process ends, even after a crash.
+    """
+    try:
+        if sys.platform == "win32":
+            file.seek(0)
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -145,11 +167,15 @@ def main() -> None:
     args = parser.parse_args()
     forced = args.force_snapshot_date.isoformat() if args.force_snapshot_date else None
 
-    with (LOGS_DIR / "daily.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            log.info("Another daily pipeline run holds the lock")
+    with (LOGS_DIR / "daily.lock").open("a+") as lock:
+        if not try_lock(lock):
+            # Runs take minutes, so a lock still held at the next run usually means
+            # an earlier run is stuck, and every later run would be skipped too.
+            send_alert(
+                "WARNING",
+                "run skipped: another run holds the lock",
+                "if no run is in progress, check for a stuck pipeline process",
+            )
             return
 
         with monitored_run(forced or "latest") as run:
