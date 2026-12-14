@@ -24,7 +24,7 @@ Python reads the dataset URLs from config/sources.json and downloads the files.
 
 Each download is first saved with a temporary .part extension. When it finishes successfully, the file receives its final name. Progress and errors are recorded in a log.
 
-This step is implemented in `pipeline/ingestion.py`, and the four files of snapshot 2026-09-17 have been downloaded with it. A file that is already in raw storage is not downloaded again, so a failed run can be repeated safely. The planned daily process will check for new snapshots. If no new snapshot is available, it will record that the check finished without an update.
+This step is implemented in `pipeline/ingestion.py`, and the four files of snapshot 2026-09-17 have been downloaded with it. A file that is already in raw storage is not downloaded again, so a failed run can be repeated safely. The daily process (`pipeline/run_daily.py`) checks the Inside Airbnb index for new snapshots. If no new snapshot is available, it records that the check finished without an update.
 
 ## 3. Raw storage
 
@@ -85,7 +85,7 @@ Outputs identify their source snapshot. Original files will remain separate so t
 
 The cleaned data will be loaded into a local DuckDB warehouse.
 
-The warehouse will contain related tables for listings, neighbourhoods, dates, availability and review activity. The model is described in [data_model.md](data_model.md) and its schema is defined in `sql/create_tables.sql`. The loading step is still pending.
+The warehouse will contain related tables for listings, neighbourhoods, dates, availability and review activity. The model is described in [data_model.md](data_model.md) and its schema is defined in `sql/create_tables.sql`. The loading step is implemented in `pipeline/warehouse.py` and `sql/load_snapshot.sql`.
 
 Processing the same snapshot again must not create duplicate warehouse records. An incomplete load must not replace the last successful published results.
 
@@ -109,7 +109,7 @@ Daily log files are planned to be kept for 30 days, as described in [logging_ale
 
 ## Current status
 
-Local ingestion, transformation and integration are implemented. The repository includes an integration report for snapshot 2026-09-17. The pipeline produces curated Parquet files, rejected records and a listing-level summary. Azure storage, automatic snapshot detection, scheduled execution and warehouse loading are still pending. The warehouse schema is defined in SQL.
+Local ingestion, transformation, integration, automatic snapshot detection and warehouse loading are implemented, with a provisional daily schedule on macOS. The repository includes an integration report for snapshot 2026-09-17. The pipeline produces curated Parquet files, rejected records, a listing-level summary and a loaded DuckDB warehouse. Azure storage is still pending.
 
 Dashboard delivery and retention are also planned stages.
 
@@ -131,7 +131,7 @@ flowchart TD
     G --> H["Curated Parquet files"]
     G --> I["Rejected records"]
     G --> E
-    H -.-> J["DuckDB warehouse"]
+    H --> J["DuckDB warehouse"]
     J -.-> K["SQL queries and dashboard"]
 
     C -.-> L["Retention review and deletion"]

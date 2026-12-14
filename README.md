@@ -91,7 +91,7 @@ Set up the environment:
 
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
@@ -101,6 +101,10 @@ Run discovery, ingestion, quality checks and the warehouse load:
 python -m pipeline.run_daily
 python -m pipeline.run_daily --force-snapshot-date 2026-09-17
 ```
+
+The runner works on Windows, macOS and Linux. Each task is retried and has a
+60-minute timeout, as described in the orchestration plan. Only one run at a time
+is allowed: a second run exits and sends a warning.
 
 The second command explicitly reloads that snapshot. The database is
 `warehouse/airbnb.duckdb`. Query `processed_snapshots` for load history and

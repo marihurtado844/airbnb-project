@@ -1,6 +1,6 @@
 -- ============================================================================
 -- Madrid Short-Term Rental Observatory: data warehouse schema (DuckDB)
--- Status: in progress. See docs/data_model.md for the design decisions.
+-- Loaded by pipeline/warehouse.py. See docs/data_model.md for the design decisions.
 --
 -- Star schema: two fact tables (availability, reviews) surrounded by three
 -- dimensions (date, neighbourhood, listing), plus one metadata table.

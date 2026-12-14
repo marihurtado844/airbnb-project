@@ -70,19 +70,20 @@ Example line:
 | 3 | Too many rejected rows | WARNING | More than 1% of the rows of a dataset are rejected in `transform_clean` | Look at `data/rejected/<snapshot>/` and the reasons in the evidence report. The run continues |
 | 4 | Source looks stale | WARNING | The latest snapshot is more than 120 days old. Repeated once a week, not every day | Check the Inside Airbnb page: they may have stopped publishing Madrid or changed their URLs |
 | 5 | Run did not happen (planned) | CRITICAL | The scheduled job did not start or crashed before Python ran | Check the Azure job or the Airflow scheduler |
+| 6 | Run skipped | WARNING | `run_daily.py` finds `logs/daily.lock` taken by another run. A run takes minutes, so this usually means an earlier run is stuck, and later runs would be skipped too | If no run is in progress, find and stop the stuck pipeline process |
 
 Why these thresholds:
 
 - **1% rejected rows:** snapshot 2026-09-17 rejected 0 rows out of about ten million, so a clean source is the normal case. 1% of the calendar is about 84,000 rows, which is far beyond random noise and almost always means the source format has changed.
 - **120 days:** Inside Airbnb publishes Madrid roughly every three months (about 90 days). Thirty days of margin avoids false alarms when a release is a little late.
 
-Rules 1 to 4 are implemented in `pipeline/monitoring.py` and used by `pipeline/run_daily.py`. Rule 5 is planned. Rule 5 cannot be detected by the pipeline itself, because the pipeline is not running. It is configured outside the code: in production, as an Azure Monitor alert rule on failed or missing executions of the container job; locally, the Airflow UI shows a missing or failed run.
+Rules 1 to 4 are implemented in `pipeline/monitoring.py` and used by `pipeline/run_daily.py`, which also implements rule 6. Rule 5 is planned. Rule 5 cannot be detected by the pipeline itself, because the pipeline is not running. It is configured outside the code: in production, as an Azure Monitor alert rule on failed or missing executions of the container job; locally, the Airflow UI shows a missing or failed run.
 
 ### Avoiding alert spam
 
 - A task that fails and then succeeds on a retry does **not** alert. Network glitches are normal, and retries exist for that. Each failed attempt is logged as an ERROR followed by a WARNING with the wait before the next attempt. The alert is sent once, when the whole run has failed.
 - A day with no new snapshot does **not** alert. It is the normal case.
-- The stale-source warning is sent once a week, so it does not become noise the team learns to ignore.
+- The stale-source warning is sent once a week, so it does not become noise the team learns to ignore. The date of the last warning is saved in `runs.jsonl` (`stale_alert_sent`), so a day without a run does not skip a week. In the Azure job this needs `runs.jsonl` in Blob Storage (section 8); until then a new container would warn every day.
 
 ## 5. Alert channel
 
