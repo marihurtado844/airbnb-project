@@ -1,6 +1,6 @@
 # Data warehouse model
 
-**Status: in progress.** The schema is defined in [sql/create_tables.sql](../sql/create_tables.sql) and has been tested in DuckDB (it can be created more than once without errors). The loading step (`load_warehouse`) and the open decisions in section 5 are still pending.
+**Status: implemented, with open decisions.** The schema is defined in [sql/create_tables.sql](../sql/create_tables.sql) and can be created more than once without errors. The load (`load_warehouse` in `pipeline/warehouse.py`, section 6) has loaded snapshot 2026-09-17: 23,109 listings, 8,438,629 availability rows and 1,524,765 reviews. The open decisions in section 5 are still pending.
 
 ## 1. Purpose
 

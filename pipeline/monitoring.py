@@ -13,12 +13,14 @@
 Design and alert rules: docs/logging_alerting.md
 """
 
+from __future__ import annotations  # `date | None` on Python versions before 3.10
+
 import functools
 import json
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 from pipeline import utils
 from pipeline.alerts import send_alert
@@ -27,7 +29,7 @@ log = utils.get_logger("monitoring")
 
 RUNS_FILE = utils.LOGS_DIR / "runs.jsonl"
 MAX_REJECTED_SHARE = 0.01  # 1 % of the rows of one dataset
-STALE_AFTER_DAYS = 120     # Inside Airbnb usually publishes Madrid every three months
+STALE_AFTER_DAYS = 120  # Inside Airbnb usually publishes Madrid every three months
 
 _run = {"tasks": {}}  # summary of the current run
 
@@ -48,6 +50,7 @@ def monitored_task(func):
     It does not alert by itself: a task may still be retried, so the alert is sent
     once the whole run has failed (monitored_run or the Airflow callback).
     """
+
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         name = func.__name__
@@ -56,10 +59,13 @@ def monitored_task(func):
         try:
             result = func(*args, **kwargs)
         except Exception:
-            log.exception("%s: failed after %.1f s", name, _record_task(name, "failed", start))
+            log.exception(
+                "%s: failed after %.1f s", name, _record_task(name, "failed", start)
+            )
             raise
         log.info("%s: finished in %.1f s", name, _record_task(name, "success", start))
         return result
+
     return wrapper
 
 
@@ -72,11 +78,15 @@ def monitored_run(snapshot_date: str):
             download_files(...)
             ...
     """
-    run_id = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}"
+    run_id = f"{datetime.now(UTC):%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}"
     utils.set_run_id(run_id)
     _run.clear()
-    _run.update(run_id=run_id, snapshot_date=snapshot_date,
-                started_at=datetime.now(timezone.utc).isoformat(timespec="seconds"), tasks={})
+    _run.update(
+        run_id=run_id,
+        snapshot_date=snapshot_date,
+        started_at=datetime.now(UTC).isoformat(timespec="seconds"),
+        tasks={},
+    )
     log.info("run started for snapshot %s", snapshot_date)
     start = time.perf_counter()
 
@@ -85,8 +95,11 @@ def monitored_run(snapshot_date: str):
         _run["status"] = "success"
     except Exception as exc:
         _run.update(status="failed", error=f"{type(exc).__name__}: {exc}")
-        send_alert("CRITICAL", f"run failed at {_run.get('failed_task', 'unknown task')}",
-                   f"snapshot {snapshot_date}, run {run_id}\n{_run['error']}")
+        send_alert(
+            "CRITICAL",
+            f"run failed at {_run.get('failed_task', 'unknown task')}",
+            f"snapshot {snapshot_date}, run {run_id}\n{_run['error']}",
+        )
         raise
     finally:
         _run.setdefault("status", "interrupted")
@@ -105,33 +118,66 @@ def check_rejections(counts: dict) -> dict:
     stop the run (they are kept in data/rejected/), but a sudden increase usually
     means the source format has changed.
     """
-    shares = {name: c["rows_rejected"] / c["rows_read"]
-              for name, c in counts.items() if c["rows_read"]}
-    too_many = {name: share for name, share in shares.items() if share > MAX_REJECTED_SHARE}
+    shares = {
+        name: c["rows_rejected"] / c["rows_read"]
+        for name, c in counts.items()
+        if c["rows_read"]
+    }
+    too_many = {
+        name: share for name, share in shares.items() if share > MAX_REJECTED_SHARE
+    }
     if too_many:
-        send_alert("WARNING", "high share of rejected rows",
-                   "\n".join(f"{name}: {share:.1%} rejected (limit {MAX_REJECTED_SHARE:.0%})"
-                             for name, share in too_many.items()))
+        send_alert(
+            "WARNING",
+            "high share of rejected rows",
+            "\n".join(
+                f"{name}: {share:.1%} rejected (limit {MAX_REJECTED_SHARE:.0%})"
+                for name, share in too_many.items()
+            ),
+        )
     return too_many
 
 
-def check_freshness(latest_snapshot: str, today: date = None) -> int:
+def check_freshness(latest_snapshot: str, today: date | None = None) -> int:
     """Warn when the latest snapshot is older than STALE_AFTER_DAYS.
 
     The daily run would otherwise keep saying "no new snapshot" forever without
     anyone noticing that the source has stopped publishing or changed its URLs.
-    The warning is repeated once a week, not every day. Returns the age in days.
+    The warning is repeated once a week, not every day: the date it was sent is
+    stored in the run summary, so a day without a run does not skip a week.
+    Returns the age in days.
     """
-    today = today or datetime.now(timezone.utc).date()
+    today = today or datetime.now(UTC).date()
     age = (today - date.fromisoformat(latest_snapshot)).days
-    if age >= STALE_AFTER_DAYS and (age - STALE_AFTER_DAYS) % 7 == 0:
-        send_alert("WARNING", "no new snapshot",
-                   f"the latest Madrid snapshot ({latest_snapshot}) is {age} days old")
+    last_sent = _last_stale_alert()
+    if age >= STALE_AFTER_DAYS and (last_sent is None or (today - last_sent).days >= 7):
+        send_alert(
+            "WARNING",
+            "no new snapshot",
+            f"the latest Madrid snapshot ({latest_snapshot}) is {age} days old",
+        )
+        _run["stale_alert_sent"] = today.isoformat()
     return age
+
+
+def _last_stale_alert() -> date | None:
+    """Date of the last 'no new snapshot' warning, from logs/runs.jsonl."""
+    if not RUNS_FILE.exists():
+        return None
+    last = None
+    for line in RUNS_FILE.read_text(encoding="utf-8").splitlines():
+        try:
+            last = json.loads(line).get("stale_alert_sent") or last
+        except json.JSONDecodeError:
+            continue
+    return date.fromisoformat(last) if last else None
 
 
 def airflow_failure_callback(context: dict) -> None:
     """on_failure_callback for the DAG. Airflow calls it only after the last retry."""
     task = context["task_instance"].task_id
-    send_alert("CRITICAL", f"run failed at {task}",
-               f"run {context.get('run_id')}\n{context.get('exception')}")
+    send_alert(
+        "CRITICAL",
+        f"run failed at {task}",
+        f"run {context.get('run_id')}\n{context.get('exception')}",
+    )

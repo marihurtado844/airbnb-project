@@ -29,7 +29,7 @@ Azure Blob Storage will be accessed through the Python SDK. Cloud credentials an
 
 The pipeline runner will coordinate the processing stages.
 
-First, it will identify the source snapshot (automatic detection is planned) and download the required files. The original files are kept unchanged in raw storage, and a copy will be uploaded to Azure Blob Storage (planned).
+First, it identifies the latest source snapshot from the Inside Airbnb index and downloads the required files. The original files are kept unchanged in raw storage, and a copy will be uploaded to Azure Blob Storage (planned).
 
 The validation stage will check required columns, missing values, duplicate keys, dates and numerical values. Transformation will select the required fields and convert them to suitable types.
 
@@ -37,7 +37,7 @@ Both stages are written as SQL queries executed by DuckDB through its Python API
 
 Valid records are written to Parquet. Rejected records are stored separately with an explanation.
 
-The warehouse loading stage will read the curated files and populate DuckDB tables. SQL queries and the dashboard will use the validated warehouse outputs.
+The warehouse loading stage reads the curated files and populates the DuckDB tables. SQL queries and the dashboard will use the validated warehouse outputs.
 
 Each stage will finish before the next dependent stage starts. The pipeline will stop if a required stage fails.
 
@@ -82,11 +82,11 @@ If the workload grows beyond the capacity of one machine, we will evaluate movin
 
 ## 7. Scheduling and monitoring
 
-Apache Airflow will start the pipeline once a day at 06:00 UTC. In production, a scheduled Azure container job will run the same tasks, so no machine has to stay on. The schedule, task order and this production decision are described in the [orchestration plan](orchestration_plan.md). It will check whether a new Madrid snapshot is available.
+Today a provisional macOS launchd schedule starts `pipeline/run_daily.py` once a day at 07:00 local time. The target setup is Apache Airflow at 06:00 UTC, and in production a scheduled Azure container job running the same tasks, so no machine has to stay on. The schedule, task order and this production decision are described in the [orchestration plan](orchestration_plan.md). Each run checks whether a new Madrid snapshot is available.
 
-If no new snapshot is found, the run will record that there is no update. If new data is available, the pipeline will process it and mark the snapshot as complete in the processed_snapshots table of the warehouse only after all required stages succeed.
+If no new snapshot is found, the run records that there is no update. If new data is available, the pipeline processes it and marks the snapshot as complete in the processed_snapshots table of the warehouse, in the same transaction as the load, so only after all required stages succeed.
 
-Overlapping executions must be prevented. In Airflow, `max_active_runs=1` does this. In production, scheduled Azure container job executions can overlap, so the runner will take a lock (a lease on a blob in Azure Blob Storage) before downloading, changing and uploading the warehouse. Loading the same snapshot again must not create duplicate warehouse records.
+Overlapping executions must be prevented. Today the runner takes an operating system lock on `logs/daily.lock`, and a run that finds it taken ends without changes and sends a warning. In Airflow, `max_active_runs=1` does this. In production, scheduled Azure container job executions can overlap on different machines, so the runner will take a lock (a lease on a blob in Azure Blob Storage) before downloading, changing and uploading the warehouse. Loading the same snapshot again must not create duplicate warehouse records.
 
 Logs record progress, record counts, durations and errors, every line carries the id of its run, and each run is summarised in `logs/runs.jsonl`. Alerts notify the team through a chat webhook when a run fails or the data looks wrong. Both are implemented in `pipeline/monitoring.py` and `pipeline/alerts.py`. The design is described in [logging_alerting.md](logging_alerting.md).
 
@@ -102,9 +102,9 @@ Reviewer names, reviewer ids and comments are never read, because they are not n
 
 ## 9. Implementation status
 
-Local ingestion, transformation and integration are implemented. The repository includes an integration report for snapshot 2026-09-17. The pipeline produces curated Parquet files, rejected records and a listing-level summary. Azure storage, automatic snapshot detection, scheduled execution and warehouse loading are still pending. The warehouse schema is defined in SQL.
+Local ingestion, transformation, integration, automatic snapshot detection and warehouse loading are implemented, and `pipeline/run_daily.py` runs them in order with retries and timeouts. The repository includes an integration report for snapshot 2026-09-17. The pipeline produces curated Parquet files, rejected records, a listing-level summary and a loaded DuckDB warehouse. A provisional daily schedule runs on macOS (launchd). Azure storage is still pending.
 
-Logging and failure alerts are implemented for the local runs. The orchestration plan has been written, but the Airflow DAG and the production job are not implemented yet. Dashboard delivery is also pending. The architecture describes the intended system and does not claim that all components are already deployed.
+Logging and failure alerts are implemented for the local runs. The Airflow DAG and the Azure production job are not implemented yet. Dashboard delivery is also pending. The architecture describes the intended system and does not claim that all components are already deployed.
 
 ## Architecture diagram
 
@@ -123,15 +123,15 @@ flowchart TD
         TRANSFORM --> PARQUET["Curated Parquet"]
         TRANSFORM --> REJECTS["Rejected records"]
         TRANSFORM --> LOGS
-        PARQUET -.-> WAREHOUSE["DuckDB warehouse"]
+        PARQUET --> WAREHOUSE["DuckDB warehouse"]
     end
 
     INGEST -.-> AZURE["Azure Blob Storage"]
-    SCHEDULER["Daily scheduler"] -.-> INGEST
+    SCHEDULER["Daily scheduler (launchd today)"] --> INGEST
     WAREHOUSE -.-> DASHBOARD["Dashboard"]
 
     INGEST --> ALERTS["Alerts (chat webhook)"]
     CHECKS --> ALERTS
     TRANSFORM --> ALERTS
-    WAREHOUSE -.-> ALERTS
+    WAREHOUSE --> ALERTS
 ```
