@@ -8,8 +8,10 @@ The current deployment uses launchd at 07:00 local time. It runs
 `python -m pipeline.run_daily` against the local DuckDB warehouse. The runner
 checks the Inside Airbnb index, validates and transforms new data, then commits
 the warehouse load and the processed-snapshot record together. It exits
-successfully when the snapshot has already been loaded. The
-[README](../README.md#how-to-run) documents installation and manual runs.
+successfully when the snapshot has already been loaded. Each task runs with
+the retries and the 60-minute timeout of section 5 (see "Retries and timeouts"
+in section 8). The [README](../README.md#how-to-run) documents installation and
+manual runs.
 
 The sections below describe the target Airflow and Azure setup.
 
@@ -23,7 +25,7 @@ Run the whole pipeline **automatically once a day**. Each daily run must:
 
 Inside Airbnb does not publish daily, so most runs will find nothing new. This is expected, and it still satisfies the requirement that all processes are orchestrated to run at least once a day.
 
-**Status:** this document is the orchestration design. The task functions for tasks 2, 4, 5, 6 and 7 are implemented in `pipeline/ingestion.py` and `pipeline/integration.py`, with logging and failure alerts. The DAG, `run_daily.py`, `checks.py`, `docker-compose.yml`, the warehouse tasks and `deploy/create_schedule.py` are not implemented yet.
+**Status:** tasks 1, 2 and 4 to 9 are implemented, with logging, failure alerts, retries and timeouts. `pipeline/run_daily.py` runs them in order: snapshot detection (task 1) lives in `run_daily.py` instead of a separate `checks.py`, and `pipeline/warehouse.py` does the load and records the snapshot in the same transaction (tasks 8 and 9). Task 3 (Azure upload), the DAG, `docker-compose.yml` and `deploy/create_schedule.py` are not implemented yet.
 
 ---
 
@@ -146,7 +148,7 @@ Only the runner changes between options. The task functions are the same.
 | Topic | How it is handled |
 |---|---|
 | Warehouse persistence | The container is deleted after each run, so the DuckDB file cannot live inside it. `run_daily.py` downloads `warehouse/airbnb.duckdb` from Azure Blob Storage at the start and uploads it again only after `mark_processed` succeeds. A failed run therefore never replaces the last successful warehouse |
-| Retries and timeouts | Without Airflow, `run_daily.py` applies the same rules as section 5: the retry count and the 60-minute timeout of each task |
+| Retries and timeouts | Without Airflow, `run_daily.py` applies the same rules as section 5 (implemented in `run_task`): the retry count of each task, with 5, 10 and 20 minutes between attempts, and a 60-minute timeout per task. Two cases fail at once without retrying: an HTTP 4xx answer other than 429, such as a snapshot that does not exist, because it will not change; and a timeout, because the stuck task cannot be stopped and must not run twice at the same time. The run then fails, the process exits and an unfinished warehouse load is never committed |
 | No overlapping runs | Parallelism 1 only limits the replicas inside one execution: by default, a new scheduled execution can start while the previous one is still running. `run_daily.py` will therefore take a lock before touching the warehouse: it acquires a lease on a lock blob in Azure Blob Storage, and an execution that cannot get the lease ends without changes. The lease is released at the end, and it expires by itself if the container crashes |
 | Alerts | Failures are logged and sent as an alert by the pipeline itself, instead of an Airflow failure callback. The detailed design is in the [logging and alerting document](logging_alerting.md) |
 | Credentials | The Azure connection settings are passed to the job as secrets, never stored in the repository |
@@ -201,13 +203,12 @@ with DAG(
 
 ## 10. Repository Files
 
-None of these files exists yet. They will be added when the orchestration is implemented.
-
 ```text
-dags/madrid_airbnb_daily.py     # Airflow DAG
-pipeline/run_daily.py           # single entry point (used by a container job / cron)
-pipeline/checks.py              # snapshot detection
-docker-compose.yml              # local Airflow
+pipeline/run_daily.py           # single entry point: snapshot detection, retries, timeouts (implemented)
+pipeline/warehouse.py           # warehouse load and processed_snapshots record (implemented)
+deploy/install_launch_agent.py  # provisional macOS schedule (implemented)
+dags/madrid_airbnb_daily.py     # Airflow DAG (planned)
+docker-compose.yml              # local Airflow (planned)
 docs/orchestration_plan.md      # this document
 ```
 

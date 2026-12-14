@@ -76,11 +76,11 @@ Why these thresholds:
 - **1% rejected rows:** snapshot 2026-09-17 rejected 0 rows out of about ten million, so a clean source is the normal case. 1% of the calendar is about 84,000 rows, which is far beyond random noise and almost always means the source format has changed.
 - **120 days:** Inside Airbnb publishes Madrid roughly every three months (about 90 days). Thirty days of margin avoids false alarms when a release is a little late.
 
-Rules 1 to 4 are implemented in `pipeline/monitoring.py` (rule 4 is not called yet, see section 8). Rule 5 is planned. Rule 5 cannot be detected by the pipeline itself, because the pipeline is not running. It is configured outside the code: in production, as an Azure Monitor alert rule on failed or missing executions of the container job; locally, the Airflow UI shows a missing or failed run.
+Rules 1 to 4 are implemented in `pipeline/monitoring.py` and used by `pipeline/run_daily.py`. Rule 5 is planned. Rule 5 cannot be detected by the pipeline itself, because the pipeline is not running. It is configured outside the code: in production, as an Azure Monitor alert rule on failed or missing executions of the container job; locally, the Airflow UI shows a missing or failed run.
 
 ### Avoiding alert spam
 
-- A task that fails and then succeeds on a retry does **not** alert. Network glitches are normal, and retries exist for that. The alert is sent once, when the whole run has failed.
+- A task that fails and then succeeds on a retry does **not** alert. Network glitches are normal, and retries exist for that. Each failed attempt is logged as an ERROR followed by a WARNING with the wait before the next attempt. The alert is sent once, when the whole run has failed.
 - A day with no new snapshot does **not** alert. It is the normal case.
 - The stale-source warning is sent once a week, so it does not become noise the team learns to ignore.
 
@@ -138,7 +138,7 @@ This is a student project, so a leak would have little impact, but we still foll
 | Runner | Logging | Alert on failure |
 |---|---|---|
 | `python -m pipeline.ingestion` / `pipeline.integration` (manual) | `@monitored_task` + `monitored_run` | `monitored_run` sends the CRITICAL alert |
-| `pipeline/run_daily.py` (production) | Same: the whole run goes inside `with monitored_run(snapshot):` | Same |
+| `pipeline/run_daily.py` (daily schedule: launchd today, Azure job planned) | Same: the whole run goes inside `with monitored_run(...)`, and `run_task` applies the retries and the 60-minute timeout of each task | Same, only after the last attempt. A timeout or an HTTP 4xx answer (other than 429) is not retried, so it alerts at once |
 | Airflow DAG | `@monitored_task` (already on the task functions) + Airflow task logs | `on_failure_callback=airflow_failure_callback` in `default_args`. Airflow calls it only after the last retry |
 
 For the DAG this is one extra line:
@@ -152,7 +152,7 @@ default_args = {
 }
 ```
 
-`check_rejections` runs right after `transform_clean`, and `check_freshness` runs inside `check_new_snapshot` with the latest published date.
+In `run_daily.py`, `check_rejections` runs right after `transform_clean`, and `check_freshness` runs right after `discover_snapshot` (task 1) with the latest published date. A forced reload (`--force-snapshot-date`) skips the freshness check.
 
 ## 7. How to test it
 
@@ -162,6 +162,9 @@ python -m pipeline.alerts --test            # a test message should appear in th
 
 # 2. Force a failure: this snapshot does not exist, so the download fails
 python -m pipeline.ingestion 1999-01-01     # CRITICAL alert "run failed at download_files"
+
+# The same through the daily runner: the 404 is not retried, so the alert arrives at once
+python -m pipeline.run_daily --force-snapshot-date 1999-01-01
 ```
 
 After each run, `logs/pipeline_<date>.log` shows every step with its run id, and `logs/runs.jsonl` has one new line.
@@ -170,5 +173,5 @@ After each run, `logs/pipeline_<date>.log` shows every step with its run id, and
 
 - Upload of the log file and `runs.jsonl` to Blob Storage (with `pipeline/cloud.py`).
 - Azure Monitor alert rule for missing runs (rule 5), created together with the scheduled job in `deploy/`.
-- Calling `check_freshness` from `check_new_snapshot`, and adding `on_failure_callback` to the DAG, once those files exist.
+- Adding `on_failure_callback` to the DAG, once it exists.
 - Automatic deletion of daily log files older than 30 days.
