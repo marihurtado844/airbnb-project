@@ -1,6 +1,6 @@
 # Madrid Short-Term Rental Observatory
 
-Data engineering semester project (Universidad San Jorge, 2026-27).
+Data engineering semester project (Universidad San Jorge, 2026-27). Team project of four students: Mari Carmen Hurtado Lago, with JessiHu, Garmone and Ricardo-Buxton (GitHub names as they appear in the commit history). The original repository lives in my university GitHub account and was copied here with its full history.
 
 The project studies where Airbnb accommodation is concentrated in Madrid and how its advertised availability and review activity vary across neighbourhoods and over time. It combines four related Inside Airbnb datasets for Madrid (snapshot 2026-09-17): listings, calendar, reviews and neighbourhoods.
 
@@ -36,6 +36,15 @@ The daily run checks the Inside Airbnb index for the latest Madrid snapshot. It 
 
 The integration produces a listing-level summary of 23,109 rows and passes all 12 quality checks in about 10 seconds. Full details: [evidence/2026-09-17_integration_report.json](evidence/2026-09-17_integration_report.json).
 
+## My contribution
+
+- Set up the repository and wrote the [architecture and cluster design](docs/architecture.md) and the [data lifecycle mapping](docs/lifecycle.md).
+- Built the daily runner that discovers the latest Madrid snapshot and skips snapshots that are already loaded ([pipeline/run_daily.py](pipeline/run_daily.py)).
+- Built the warehouse load, which loads dimensions and facts from curated Parquet and registers the snapshot in the same transaction ([pipeline/warehouse.py](pipeline/warehouse.py), [sql/load_snapshot.sql](sql/load_snapshot.sql)).
+- Added the provisional daily schedule on macOS ([deploy/install_launch_agent.py](deploy/install_launch_agent.py)) and updated the orchestration plan and data model docs to match.
+
+Ingestion, integration and validation, the star schema, and logging and alerting were built by other team members (see the commit history and pull requests).
+
 ## Documentation
 
 | Document | Content |
@@ -57,6 +66,13 @@ Checkpoint 2 follow-up (7 December 2026).
 - [x] Working ingestion and integration (Azure upload pending)
 - [x] Local DuckDB warehouse loaded with the Madrid snapshot
 - [x] Logging and alerting design (implemented for local runs; log upload to Azure, log retention and the missed-run alert are pending)
+
+## Limitations
+
+- Only one snapshot (2026-09-17) has been processed end to end.
+- The Azure upload and a managed scheduler are planned but not implemented; the current schedule is a local macOS launchd job.
+- There are no automated tests yet; data quality is checked by the 12 checks in the integration step.
+- The dashboard has not been built.
 
 ## Repository structure
 
